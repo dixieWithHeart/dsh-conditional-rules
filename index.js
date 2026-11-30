@@ -222,9 +222,36 @@ export function apply (ctx, config) {
           },
           log,
         })
-        // 路由兜底：未捕获异常转 500，既不让请求挂起，也不冒泡到宿主进程
+        /** 连接准入：宿主 connection 服务缺失时放行，兼容旧宿主与 mock。 */
+        const rejectUnadmitted = (req, res) => {
+          const connection = (typeof wctx.get === 'function' ? wctx.get('connection') : undefined) ?? wctx.connection
+          if (!connection || typeof connection.requestRejection !== 'function') return false
+          const rejection = connection.requestRejection(req)
+          if (rejection !== 401 && rejection !== 403) return false
+          res.writeHead(rejection, { 'content-type': 'application/json', 'cache-control': 'no-store' })
+          res.end(JSON.stringify({
+            ok: false,
+            reason: rejection === 401 ? 'unauthenticated' : 'forbidden',
+            error: rejection === 401 ? '需要已认证的 DSH 连接' : '请求未通过连接准入',
+          }))
+          return true
+        }
+        /** 写请求同源校验：带 Origin 且与 Host 不一致时拒绝；无 Origin 放行。 */
+        const rejectCrossOrigin = (req, res) => {
+          const origin = req.headers?.origin
+          if (typeof origin !== 'string' || origin === '') return false
+          let same = false
+          try { same = new URL(origin).host === req.headers?.host } catch { same = false }
+          if (same) return false
+          res.writeHead(403, { 'content-type': 'application/json', 'cache-control': 'no-store' })
+          res.end(JSON.stringify({ ok: false, reason: 'cross-origin', error: '只接受同源请求' }))
+          return true
+        }
+        // 路由兜底：先过准入与同源，再把未捕获异常转 500，既不让请求挂起，也不冒泡到宿主进程
         const guard = (handler) => async (req, res) => {
           try {
+            if (rejectUnadmitted(req, res)) return
+            if (req.method !== 'GET' && req.method !== 'HEAD' && rejectCrossOrigin(req, res)) return
             await handler(req, res)
           } catch (error) {
             log.warn(`route failed: ${error instanceof Error ? error.message : String(error)}`)

@@ -4,8 +4,8 @@
 /**
  * 设置页用的 HTTP 路由。
  *
- * 与本机既有插件同款，**无鉴权**：DSH 的 Web 入口本身要 token，但自注册路由
- * 不带校验。这里只放低敏感数据（规则文本、命中计数），不放会话内容。
+ * 连接准入与写请求的同源校验由入口 guard 统一执行（宿主 `connection.requestRejection`；
+ * 服务缺失时放行）。这里只放低敏感数据（规则文本、命中计数），不放会话内容。
  */
 
 import { MAX_BODY_BYTES, ROUTE_PREFIX, VERSION } from './constants.js'

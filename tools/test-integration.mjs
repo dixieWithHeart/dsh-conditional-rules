@@ -51,6 +51,8 @@ function makeCtx () {
   const registered = {
     contexts: [],
     routes: [],
+    /** 连接服务桩：undefined = 宿主没有该服务；对象 = requestRejection 桩。 */
+    connection: undefined,
     /** 注入段（name = conditional-inject） */
     get injectContext () { return this.contexts.find((entry) => entry.name === 'conditional-inject') },
     /** 约定段（name = conditional-inject-notice） */
@@ -76,6 +78,7 @@ function makeCtx () {
     inject: (services, cb) => {
       const wctx = {
         effect: (fn) => { const d = fn(); return typeof d === 'function' ? d : () => {} },
+        get: (name) => (name === 'connection' ? registered.connection : undefined),
         webServer: { register: (route) => { registered.routes.push(route); return () => {} } },
       }
       const dispose = cb(wctx)
@@ -88,6 +91,27 @@ function makeCtx () {
 
 function assemble (sessionId) {
   return { scope: { id: sessionId } }
+}
+
+/** 最小 HTTP 请求：headers 供同源校验读取。 */
+function httpReq (method, body, headers = {}) {
+  return {
+    method,
+    headers,
+    async * [Symbol.asyncIterator] () {
+      if (body !== undefined) yield Buffer.from(body)
+    },
+  }
+}
+
+function httpRes () {
+  const out = { status: 0, headers: null, body: '' }
+  return {
+    out,
+    headersSent: false,
+    writeHead (status, headers) { out.status = status; out.headers = headers || null; this.headersSent = true },
+    end (chunk) { if (chunk !== undefined) out.body += String(chunk) },
+  }
 }
 
 async function run () {
@@ -108,6 +132,29 @@ async function run () {
     assert.ok(paths.some((p) => p.endsWith('/state')), paths.join(','))
     assert.ok(paths.some((p) => p.endsWith('/set')), paths.join(','))
     assert.ok(paths.some((p) => p.endsWith('/preview')), paths.join(','))
+  })
+
+  await check('路由接入连接准入与同源校验', async () => {
+    const { ctx, registered } = makeCtx()
+    apply(ctx, { enabled: true, rules: [] })
+    const state = registered.routes.find((r) => r.path.endsWith('/state'))
+    const set = registered.routes.find((r) => r.path.endsWith('/set'))
+    assert.ok(state && set, '缺少 state / set 路由')
+
+    registered.connection = { requestRejection: () => 401 }
+    const denied = httpRes()
+    await state.handler(httpReq('GET'), denied)
+    assert.equal(denied.out.status, 401)
+
+    registered.connection = { requestRejection: () => undefined }
+    const cross = httpRes()
+    await set.handler(httpReq('POST', JSON.stringify({ enabled: false }), { origin: 'http://evil.example', host: '127.0.0.1:3080' }), cross)
+    assert.equal(cross.out.status, 403)
+
+    registered.connection = undefined
+    const ok = httpRes()
+    await state.handler(httpReq('GET'), ok)
+    assert.equal(ok.out.status, 200)
   })
 
   await check('没有规则时不注入', () => {
